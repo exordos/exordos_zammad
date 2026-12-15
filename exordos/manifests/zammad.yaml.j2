@@ -1,0 +1,346 @@
+name: zammad
+tags:
+- user
+description: 'Web-based open-source helpdesk for managing customer tickets across email, chat, phone and web forms, with knowledge base, SLAs '
+schema_version: 1
+version: "{{ version }}"
+api_version: v1
+requirements:
+  core:
+    from_version: 0.6.8
+  dbaas:
+    from_version: 2.2.4
+  ecosystem_realm:
+    from_version: 0.6.8
+imports:
+  var_default_cores:
+    element: $core
+    kind: resource
+    link: $core.vs.variables.$default_cores
+  var_default_ram:
+    element: $core
+    kind: resource
+    link: $core.vs.variables.$default_ram
+  pg18:
+    element: $dbaas
+    kind: resource
+    link: $dbaas.types.postgres.versions.$pg18
+  core_lb:
+    element: $core
+    kind: resource
+    link: $core.network.lb.$core_lb
+  var_realm_ingress_ipv4:
+    element: $ecosystem_realm
+    link: $core.vs.variables.$realm_ingress_ipv4
+    kind: resource
+resources:
+  $core.compute.nodes:
+    zammad_node:
+      name: zammad
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      cores: $zammad.imports.$var_default_cores:value
+      ram: $zammad.imports.$var_default_ram:value
+      disk_spec:
+        kind: disks
+        disks:
+        - size: 16
+          image: "{{ images.zammad }}"
+          label: root
+        - size: $core.vs.variables.$zammad_data_disk_size:value
+          label: data
+  $core.vs.variables:
+    zammad_realm_ingress_ipv4:
+      name: zammad_realm_ingress_ipv4
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+    zammad_realm_public_scheme:
+      name: zammad_realm_public_scheme
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+    zammad_realm_public_record:
+      name: zammad_realm_public_record
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+      tags:
+      - user
+    zammad_data_disk_size:
+      name: zammad_data_disk_size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      setter:
+        kind: selector
+        selector_strategy: latest
+  $core.vs.values:
+    zammad_realm_ingress_ipv4:
+      name: zammad_realm_ingress_ipv4
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$zammad_realm_ingress_ipv4:uuid
+      value: $zammad.imports.$var_realm_ingress_ipv4:value
+    zammad_realm_public_scheme:
+      name: zammad_realm_public_scheme
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$zammad_realm_public_scheme:uuid
+      value: https
+    zammad_realm_public_record:
+      name: zammad_realm_public_record
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      variable: $core.vs.variables.$zammad_realm_public_record:uuid
+      value: zammad
+    zammad_data_disk_size:
+      name: zammad data disk size
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      value: 20
+      variable: $core.vs.variables.$zammad_data_disk_size:uuid
+  $core.config.configs:
+    zammad_env:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      path: /etc/zammad/zammad.env
+      target:
+        kind: node
+        node: $core.compute.nodes.$zammad_node:uuid
+      owner: root
+      group: app
+      mode: '0640'
+      on_change:
+        kind: shell
+        command: systemctl restart 'exordos_srv_zammad-*'
+      body:
+        kind: text
+        content: |
+          f"
+          # External domain the instance is reached on; leave null to use the realm-published address.
+          # domain: the deployer's own domain - none yet; the address the realm publishes the application at is EXORDOS_PUBLIC_URL.
+          # Rails environment; the application is built and packaged for production.
+          RAILS_ENV=production
+          # Puma maximum thread count per worker.
+          MAX_THREADS=30
+          # Puma minimum thread count per worker.
+          MIN_THREADS=5
+          # Host used in notification links and emails; seeds Setting.fqdn on first migrate.
+          # The address the realm publishes the instance at; an admin can add more
+          # through the application's own settings (fqdn, alternative_fqdn) at run time.
+          ZAMMAD_FQDN='{$core.dns.domains.records.$zammad_dns:full_name}'
+          # Protocol of that address; seeds Setting.http_type on first migrate
+          # (notification links, Action Cable allowed origins).
+          ZAMMAD_HTTP_TYPE='{$core.vs.variables.$zammad_realm_public_scheme:value}'
+          # Log to STDOUT so Rails logs reach the service journal.
+          RAILS_LOG_TO_STDOUT=1
+          # Comma-separated proxy addresses/CIDRs in front of the app (the realm load balancer) so client IPs and the https scheme are honoured.
+          # The realm's load balancer forwards X-Forwarded-* from the realm's private
+          # network; Rails' RemoteIp honours them only from trusted proxies
+          # (Zammad::TrustedProxies). The node is reachable only inside the realm,
+          # so the private ranges name no one outside it.
+          RAILS_TRUSTED_PROXIES='127.0.0.1,{$core.vs.variables.$zammad_realm_ingress_ipv4:value},10.0.0.0/8,172.16.0.0/12'
+          # Puma worker processes (0 = single worker with threads).
+          ZAMMAD_WEB_CONCURRENCY=0
+          # Let Rails serve precompiled assets from public/ itself (no separate nginx in this element).
+          RAILS_SERVE_STATIC_FILES=1
+          # Legacy websocket server logs to STDOUT.
+          WEBSOCKET_SERVER_LOG_TO_STDOUT=1
+          # Background worker logs to STDOUT.
+          BACKGROUND_SERVICES_LOG_TO_STDOUT=1
+          # Elasticsearch full-text search stays off: the seeded es_url setting is empty,
+          # so Zammad searches the database; the ELASTICSEARCH_* variables are read only
+          # by the project's own docker entrypoint, not by the application.
+          # Switched off (the plan's dependencies): Memcached cache.
+          # MEMCACHE_SERVERS: left unset - off without it.
+          # Switched off (the plan's dependencies): S3-compatible object storage for attachments.
+          # S3_URL: left unset - off without it.
+          # Switched off (the plan's dependencies): Zammad AI text tools.
+          # ZAMMAD_AI_API_URL: left unset - off without it.
+          # ZAMMAD_AI_TOKEN: left unset - off without it.
+          # Zammad online service (update checks / telemetry) stays off: the
+          # system_online_service setting is seeded false; nothing to switch.
+          # pool=50: Zammad's own packaging sizes the ActiveRecord pool to 50
+          # (Dockerfile POSTGRESQL_OPTIONS=?pool=50, config/database/database.yml
+          # pool: 50). Without it Rails defaults to 5, which the background worker
+          # (scheduler thread-per-job plus the delayed_job workers) and Puma's
+          # MIN/MAX_THREADS exhaust, so the worker exits on a connection timeout.
+          DATABASE_URL='postgresql://{$dbaas.types.postgres.instances.$zammad_postgres.users.$zammad_postgres_user:name}:{$core.secret.passwords.$zammad_postgres_password:value}@{$dbaas.types.postgres.instances.$zammad_postgres:join(ipsv4)}:5432/{$dbaas.types.postgres.instances.$zammad_postgres.databases.$zammad_postgres_db:name}?pool=50'
+          REDIS_URL='redis://:{$core.secret.passwords.$zammad_redis_password:value}@127.0.0.1:6379/0'
+          SECRET_KEY_BASE='{$core.secret.passwords.$zammad_secret_secret_key_base:value}'
+          # The address users open the application at, as the realm publishes it: its base URL, allowed hosts and origins.
+          EXORDOS_PUBLIC_URL='{$core.vs.variables.$zammad_realm_public_scheme:value}://{$core.dns.domains.records.$zammad_dns:full_name}'
+          "
+    zammad_redis_conf:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      path: /etc/redis/elementizer.conf
+      target:
+        kind: node
+        node: $core.compute.nodes.$zammad_node:uuid
+      owner: redis
+      group: redis
+      mode: '0640'
+      on_change:
+        kind: shell
+        command: systemctl try-restart redis-server
+      body:
+        kind: text
+        content: |
+          f"
+          requirepass {$core.secret.passwords.$zammad_redis_password:value}
+          "
+  $core.em.services:
+    zammad_web:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: zammad-web
+      path: /usr/local/libexec/elementizer/zammad/run.sh . bundle exec script/rails server -b 0.0.0.0 -p 3000
+      user: app
+      target:
+        kind: node
+        node: $core.compute.nodes.$zammad_node:uuid
+      service_type:
+        kind: simple
+        count: 1
+      target_status: enabled
+    zammad_websocket:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: zammad-websocket
+      path: /usr/local/libexec/elementizer/zammad/run.sh . bundle exec script/websocket-server.rb -b 0.0.0.0 -p 6042 start
+      user: app
+      target:
+        kind: node
+        node: $core.compute.nodes.$zammad_node:uuid
+      service_type:
+        kind: simple
+        count: 1
+      target_status: enabled
+    zammad_worker:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: zammad-worker
+      path: /usr/local/libexec/elementizer/zammad/run.sh . bundle exec script/background-worker.rb start
+      user: app
+      target:
+        kind: node
+        node: $core.compute.nodes.$zammad_node:uuid
+      service_type:
+        kind: simple
+        count: 1
+      target_status: enabled
+  $zammad.imports.$core_lb.backend_pools:
+    zammad_ui_pool:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $zammad.imports.$core_lb:uuid
+      endpoints:
+      - kind: host
+        host: $core.compute.nodes.$zammad_node:default_network:ipv4
+        port: 3000
+        weight: 1
+    zammad_port_6042_pool:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $zammad.imports.$core_lb:uuid
+      endpoints:
+      - kind: host
+        host: $core.compute.nodes.$zammad_node:default_network:ipv4
+        port: 6042
+        weight: 1
+  $zammad.imports.$core_lb.vhosts:
+    zammad_port_6042:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $zammad.imports.$core_lb:uuid
+      protocol: tcp
+      port: 6042
+    zammad_http:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $zammad.imports.$core_lb:uuid
+      domains:
+      - $core.dns.domains.records.$zammad_dns:full_name
+      protocol: http
+      port: 80
+  $core.dns.domains.records:
+    zammad_dns:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      domain: b8617d7e-7ad0-4bd3-9cf4-4ee2b7a886b8
+      type: A
+      record:
+        kind: A
+        name: $core.vs.variables.$zammad_realm_public_record:value
+        address: $core.vs.variables.$zammad_realm_ingress_ipv4:value
+  $core.network.lb.$core_lb.vhosts.$zammad_http.routes:
+    zammad_ui_route:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $core.network.lb.$core_lb.vhosts.$zammad_http:uuid
+      condition:
+        kind: prefix
+        value: /
+        allowed_ips:
+        - 0.0.0.0/0
+        actions:
+        - kind: backend
+          pool: $core.network.lb.$core_lb.backend_pools.$zammad_ui_pool:uuid
+          protocol:
+            kind: http
+        modifiers:
+        - kind: auto_header
+          headers:
+          - Host
+          - X-Forwarded-For
+          - X-Forwarded-Port
+          - X-Forwarded-Proto
+          - X-Forwarded-Prefix
+  $core.network.lb.$core_lb.vhosts.$zammad_port_6042.routes:
+    zammad_port_6042_route:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      parent: $core.network.lb.$core_lb.vhosts.$zammad_port_6042:uuid
+      condition:
+        kind: raw
+        actions:
+        - kind: backend
+          pool: $core.network.lb.$core_lb.backend_pools.$zammad_port_6042_pool:uuid
+  $core.secret.passwords:
+    zammad_redis_password:
+      name: zammad_redis_password
+      description: zammad redis password
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+    zammad_postgres_password:
+      name: zammad_postgres_password
+      description: zammad database password
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+    zammad_secret_secret_key_base:
+      name: zammad_secret_secret_key_base
+      description: zammad SECRET_KEY_BASE
+      constructor:
+        kind: plain
+      method: AUTO_HEX
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+  $dbaas.types.postgres.instances:
+    zammad_postgres:
+      name: zammad-postgres
+      nodes_number: 1
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      cpu: 1
+      ram: 1024
+      disk_size: 15
+      version: $zammad.imports.$pg18:uuid
+  $dbaas.types.postgres.instances.$zammad_postgres.users:
+    zammad_postgres_user:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: zammad_postgres_user
+      password: $core.secret.passwords.$zammad_postgres_password:value
+      instance: $dbaas.types.postgres.instances.$zammad_postgres:uuid
+  $dbaas.types.postgres.instances.$zammad_postgres.databases:
+    zammad_postgres_db:
+      project_id: 12345678-c625-4fee-81d5-f691897b8142
+      name: zammad_postgres_db
+      owner: $dbaas.types.postgres.instances.$zammad_postgres.users.$zammad_postgres_user:uuid
+      instance: $dbaas.types.postgres.instances.$zammad_postgres:uuid
+exports:
+  var_zammad_realm_ingress_ipv4:
+    link: $core.vs.variables.$zammad_realm_ingress_ipv4
+  var_zammad_realm_public_scheme:
+    link: $core.vs.variables.$zammad_realm_public_scheme
+  var_zammad_realm_public_record:
+    link: $core.vs.variables.$zammad_realm_public_record
+  elementizer_publication_pool_zammad_ui_pool:
+    link: $core.network.lb.$core_lb.backend_pools.$zammad_ui_pool
