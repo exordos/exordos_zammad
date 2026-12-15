@@ -3,7 +3,7 @@
   "element_name": "zammad",
   "element_version": "7.3.1",
   "plan": {
-    "element_description": "Web-based open-source helpdesk for managing customer tickets across email, chat, phone and web forms, with knowledge base, SLAs ",
+    "element_description": "Web-based open-source helpdesk for managing customer tickets across email, chat, phone and web forms, with knowledge base, SLAs and automation.",
     "source_path": ".",
     "variables": {
       "domain": {
